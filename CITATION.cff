@@ -1,12 +1,18 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
-title: "An Open-Source Laboratory-Level Forensic DNA Database: Design and Validation of a Prototype"
-version: 1.0.1
-date-released: 2026-11-21
+title: "GenoVault: an open-source, secure SQLite forensic DNA database for individual laboratories"
+version: 2.0.0
+date-released: 2026-12-08
 authors:
   - family-names: "Rana"
     given-names: "Ajay Kumar"
     affiliation: "Division of Biology and DNA, Central Forensic Science Laboratory Hyderabad, Ministry of Home Affairs, Government of India, Hyderabad, Telangana, India"
     orcid: "https://orcid.org/0000-0003-3954-5887"
 license: MIT
-repository-code: "https://github.com/ajay1rana/lab-dna-database-prototype"
+repository-code: "https://github.com/ajay1rana/GenoVault"
+abstract: "GenoVault is an open-source, single-laboratory forensic DNA database (Python and SQLite) with encrypted key vault, user roles, tamper-evident audit log, dual-control hit workflow, and CODIS and extended search scopes."
+keywords:
+  - forensic DNA database
+  - STR
+  - CODIS
+  - pseudonymization
