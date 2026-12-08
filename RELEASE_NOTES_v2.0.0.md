@@ -19,3 +19,9 @@ Not accredited and not forensically validated. Genotype tables are not column-en
 
 ## Run
 Python 3.9+. Windows: double-click `start_genovault.bat` (installs openpyxl and cryptography on first run). Linux/macOS: `./start_genovault.sh`. Demo: `python make_demo.py` (user demo_admin).
+
+## Addition: CODIS XML and .dat import
+New module gv_codis.py reads CODIS import XML and GeneMapper ID-X flat .dat files through the same quality control as Excel. Y-STR-only files are imported as Y-STR profiles. 62 end-to-end and 22 core tests pass. Suggested tag: v2.0.1.
+
+## Addition: add-profile page and profile filters
+New Add profile page (case details and alleles typed on screen, same quality control as import), Profiles filters (case fields, dates) and a simplest Excel template with case columns. 75 end-to-end and 22 core tests pass.

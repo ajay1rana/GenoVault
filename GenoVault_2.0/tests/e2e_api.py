@@ -58,6 +58,25 @@ try:
     a.req("POST", "import/commit", {"token": d["token"], "include_incomplete": True})
     con = sqlite3.connect(dbp); n2 = con.execute("select count(*) from profile").fetchone()[0]; con.close()
     check("re-import adds no duplicates", n2 == n, (n, n2))
+    # CODIS XML and .dat import (synthetic files)
+    SD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample_data")
+    OV = urllib.parse.quote(json.dumps({"Sample Type": "Other", "Analyst": "A. Analyst", "Analysis Date": "2026-01-15"}))
+    def up(name, raw): return a.req("POST", "import/upload", raw=raw, hdr={"X-Filename": name, "X-Overrides": OV})
+    st, d, _ = up("VFP_synthetic_codis_demo.xml", open(os.path.join(SD, "VFP_synthetic_codis_demo.xml"), "rb").read())
+    check("CODIS XML read: 7 specimens, kit from file prefix", st == 200 and len(d["rows"]) == 7 and all(r["kit"] == "VeriFiler Plus" for r in d["rows"]), d)
+    check("CODIS XML: mixture goes to Review, others Ready", d["counts"].get("Review") == 1 and d["counts"].get("Ready") == 6, d.get("counts"))
+    check("CODIS XML: single allele flagged as entered homozygous", any("One allele" in w for r in d["rows"] for w in r["warnings"]))
+    n_before = sqlite3.connect(dbp).execute("select count(*) from profile").fetchone()[0]
+    st, d2, _ = a.req("POST", "import/commit", {"token": d["token"], "include_incomplete": True}); check("CODIS XML commit adds the 6 Ready profiles", st == 200 and d2["added"] == 6, d2)
+    st, d, _ = up("VFP_synthetic_codis_demo.dat", open(os.path.join(SD, "VFP_synthetic_codis_demo.dat"), "rb").read())
+    check("CODIS .dat read; the same profiles are caught as already in the database", st == 200 and len(d["rows"]) == 3 and d["counts"].get("Ready", 0) == 0 and all(any("Identical profile already" in i for i in r["issues"]) for r in d["rows"]), d)
+    st, d, _ = up("YFP_synthetic_codis_demo.xml", open(os.path.join(SD, "YFP_synthetic_codis_demo.xml"), "rb").read())
+    check("Y-STR-only CODIS file: 3 records, Ready, 2 not matched in this file", st == 200 and len(d["rows"]) == 3 and d["counts"].get("Ready") == 3, d)
+    check("DOCTYPE in XML refused", up("x.xml", b'<?xml version="1.0"?><!DOCTYPE a [<!ENTITY b "c">]><a/>')[0] == 400)
+    check("random text as .dat refused", up("x.dat", b"hello\nworld\n")[0] == 400)
+    check("zip renamed .xml refused", up("x.xml", b"PK\x03\x04junk")[0] == 400)
+    check("unsupported extension refused", up("x.csv", b"a,b")[0] == 400)
+    con = sqlite3.connect(dbp); n = con.execute("select count(*) from profile").fetchone()[0]; con.close(); n_total_after_codis = n
     # search a stored profile
     con = sqlite3.connect(dbp)
     pid, code = con.execute("select profile_id, specimen_id from profile where loci_typed>=20 order by profile_id limit 1").fetchone()
@@ -87,6 +106,24 @@ try:
     st, d, _ = v.req("GET", "profiles"); check("viewer is blocked until password change? (allowed read, no identity)", st in (200, 403))
     st, d, _ = a.req("GET", "profile?code=" + code); check("admin sees identity, audited", "identity" in d)
     st, d, _ = a.req("POST", "search/ystr", {"markers": {"DYS19": "14", "DYS390": "24"}}); check("Y-STR search call works", st == 200, d)
+    # on-screen entry of one profile with case details, and profile filters
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import make_codis_samples as mc, random as _rnd
+    st, d, _ = a.req("GET", "profile/fields"); check("entry form fields offered", st == 200 and "Case/FIR No." in d["case"] and any(l["core"] for l in d["loci"]), d if st != 200 else "")
+    gg = mc.geno(_rnd.Random(99)); al = {k: ",".join(v) for k, v in gg.items()}
+    case = {"Case/FIR No.": "TST/FIR/9001/2026", "Lab Case No.": "TST/DNA/9001", "Police Station": "Test PS", "District": "Hyderabad", "State": "Telangana", "Profile Category": "Accused", "Person/Source ID": "P-9001", "Sample Type": "Blood", "Kit/Method": "VeriFiler Plus", "Analyst": "A. Analyst", "Analysis Date": "2026-02-03", "Case Type": "Homicide"}
+    st, d, _ = a.req("POST", "profile/add", {"case": case, "alleles": al, "ystr": "DYS19=14; DYS391=10"}); check("profile typed on screen is added", st == 200 and d["added"] == 1 and d["code"], d)
+    st, d, _ = a.req("POST", "profile/add", {"case": case, "alleles": al}); check("same profile typed again is refused", st == 400, d)
+    st, d, _ = a.req("POST", "profile/add", {"case": dict(case, **{"Profile Category": "Nonsense"}), "alleles": {"D3S1358": "x,y"}}); check("bad entry refused with reasons", st == 400, d)
+    st, d, _ = a.req("POST", "profile/add", {"case": {"Bogus field": "1"}, "alleles": {}}); check("unknown case field refused", st == 400)
+    st, d, _ = r.req("POST", "profile/add", {"case": case, "alleles": al}); check("reviewer cannot add profiles", st == 403)
+    st, d, _ = a.req("GET", "profiles?fir_no=TST/FIR/9001"); check("filter by FIR finds the typed profile", st == 200 and d["total"] == 1, d)
+    st, d, _ = a.req("GET", "profiles?state=telangana&police_station=test+ps&case_type=homicide"); check("filters on state, station and case type combine", d["total"] >= 1 and all(x[11] == "Telangana" for x in d["rows"]), d)
+    st, d, _ = a.req("GET", "profiles?q=P-9001+blood"); check("free text over person ID and sample type", d["total"] == 1, d)
+    st, d, _ = a.req("GET", "profiles?date_from=2026-02-03&date_to=2026-02-03&q=TST"); check("analysis date range", d["total"] == 1, d)
+    st, d, _ = a.req("GET", "profiles?date_from=03/02/2026"); check("bad date refused", st == 400)
+    st, d, _ = r.req("GET", "profiles?fir_no=TST/FIR/9001"); check("reviewer can search case details", st == 200 and d["total"] == 1)
+    st, d, _ = v.req("GET", "profiles?fir_no=TST/FIR/9001")
+    check("viewer's case filters are ignored (de-identified only)", st in (200, 403) and (st == 403 or (not d["full"] and d["total"] > 1)), d if st == 200 else "")
     # CODIS vs extended search scope
     qx = dict(q); qx["SE33"] = "99,99"
     st, d, _ = a.req("POST", "search", {"alleles": qx, "mode": "high", "min_loci": 8, "mismatches": 0, "scope": "codis"})

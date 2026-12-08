@@ -179,19 +179,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api_import_upload(self, m, q):
         s, u, dek = self.need("import", "POST"); a = self.app
         name = os.path.basename(urllib.parse.unquote(self.headers.get("X-Filename", "upload.xlsx")))
-        if not name.lower().endswith((".xlsx", ".xlsm")): raise ValueError("Upload an Excel (.xlsx) file.")
+        ext = os.path.splitext(name.lower())[1]
+        if ext not in (".xlsx", ".xlsm", ".xml", ".dat"): raise ValueError("Upload an Excel (.xlsx), CODIS XML (.xml) or CODIS .dat file.")
         body = self._body()
-        if body[:2] != b"PK": raise ValueError("That does not look like an Excel file.")
+        if ext in (".xlsx", ".xlsm") and body[:2] != b"PK": raise ValueError("That does not look like an Excel file.")
+        if ext in (".xml", ".dat") and body[:2] == b"PK": raise ValueError("That is a zip or Excel file, not a CODIS text file.")
         over = {}
         try: over = json.loads(urllib.parse.unquote(self.headers.get("X-Overrides", "{}")))
         except ValueError: pass
         over = {k: v for k, v in over.items() if v}
-        fd, tmp = tempfile.mkstemp(suffix=".xlsx"); os.close(fd)
+        fd, tmp = tempfile.mkstemp(suffix=ext); os.close(fd)
         try:
             open(tmp, "wb").write(body)
             with a.lock:
                 st = a.get_store(dek); os.environ["DNA_APP_USER"] = u["username"]
-                recs = gv_db.read_any(tmp, st.rules, homozygote=bool(over.pop("_homozygote", False)))
+                recs = gv_db.read_any(tmp, st.rules, homozygote=bool(over.pop("_homozygote", False)), name=name)
                 for r_ in recs: r_.source = name
                 res = eng.evaluate(st, recs, over)
         finally:
@@ -324,15 +326,71 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # ------------------------------------------------------------------ profiles
     def api_profiles(self, m, q):
         s, u, dek = self.need("view_deid"); c = sqlite3.connect(self.app.dbpath); full = sec.allowed(u["role"], "view_full")
-        like = "%" + (q.get("q") or "").replace("%", "") + "%"; off = max(0, int(q.get("offset", 0)))
-        where = "WHERE (p.specimen_id LIKE ? OR p.specimen_category LIKE ? OR p.kit LIKE ?" + (" OR p.profile_ref LIKE ? OR cr.fir_no LIKE ?" if full else "") + ")"
-        args = [like] * (5 if full else 3)
-        if q.get("category"): where += " AND p.specimen_category=?"; args.append(q["category"])
-        total = c.execute(f"SELECT COUNT(*) FROM profile p LEFT JOIN case_record cr ON cr.case_id=p.case_id {where}", args).fetchone()[0]
-        cols = "p.specimen_id, p.specimen_category, p.index_group, p.kit, p.sex, p.loci_typed, p.record_status, p.entry_date" + (", p.profile_ref, cr.fir_no, cr.police_station, cr.state" if full else "")
-        rows = c.execute(f"SELECT {cols} FROM profile p LEFT JOIN case_record cr ON cr.case_id=p.case_id {where} ORDER BY p.profile_id DESC LIMIT 100 OFFSET ?", args + [off]).fetchall()
+        off = max(0, int(q.get("offset", 0))); where, args = [], []
+        words = [w.lower() for w in (q.get("q") or "").replace("%", "").split()]
+        if full:
+            expr = ("LOWER(COALESCE(p.profile_ref,'')||' '||COALESCE(p.specimen_id,'')||' '||COALESCE(p.person_source_id,'')||' '||COALESCE(p.exhibit_no,'')||' '||COALESCE(p.specimen_category,'')||' '||"
+                    "COALESCE(p.kit,'')||' '||COALESCE(p.sample_type,'')||' '||COALESCE(p.analyst,'')||' '||COALESCE(p.batch_run_id,'')||' '||COALESCE(p.remarks,'')||' '||COALESCE(p.record_status,'')||' '||"
+                    "COALESCE(cr.lab_case_no,'')||' '||COALESCE(cr.fir_no,'')||' '||COALESCE(cr.requisition_ref_no,'')||' '||COALESCE(cr.forwarding_authority,'')||' '||COALESCE(cr.sections_of_law,'')||' '||"
+                    "COALESCE(cr.police_station,'')||' '||COALESCE(cr.district,'')||' '||COALESCE(cr.state,'')||' '||COALESCE(cr.case_type,''))")
+        else: expr = "LOWER(COALESCE(p.specimen_id,'')||' '||COALESCE(p.specimen_category,'')||' '||COALESCE(p.kit,''))"
+        for w in words: where.append(f"{expr} LIKE ?"); args.append(f"%{w}%")
+        exact = {"category": "p.specimen_category", "kit": "p.kit", "status": "p.record_status", "sample_type": "p.sample_type"}
+        if full: exact.update({"state": "cr.state", "district": "cr.district", "case_type": "cr.case_type"})
+        for k, col in exact.items():
+            if q.get(k): where.append(f"LOWER({col}) LIKE ?"); args.append("%" + q[k].replace("%", "").lower() + "%")
+        if full:
+            for k, col in (("police_station", "cr.police_station"), ("fir_no", "cr.fir_no"), ("lab_case_no", "cr.lab_case_no"), ("person_id", "p.person_source_id")):
+                if q.get(k): where.append(f"LOWER({col}) LIKE ?"); args.append("%" + q[k].replace("%", "").lower() + "%")
+        for k, op in (("date_from", ">="), ("date_to", "<=")):
+            v = (q.get(k) or "").strip()
+            if v:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v): raise ValueError("Dates must be YYYY-MM-DD.")
+                where.append(f"substr(COALESCE(p.analysis_date, p.entry_date),1,10) {op} ?"); args.append(v)
+        W = ("WHERE " + " AND ".join(where)) if where else ""
+        frm = "FROM profile p LEFT JOIN case_record cr ON cr.case_id=p.case_id"
+        total = c.execute(f"SELECT COUNT(*) {frm} {W}", args).fetchone()[0]
+        cols = "p.specimen_id, p.specimen_category, p.index_group, p.kit, p.sex, p.loci_typed, p.record_status, p.entry_date" + (", p.profile_ref, cr.fir_no, cr.police_station, cr.state, cr.lab_case_no, cr.case_type, p.analysis_date" if full else "")
+        rows = c.execute(f"SELECT {cols} {frm} {W} ORDER BY p.profile_id DESC LIMIT 100 OFFSET ?", args + [off]).fetchall()
         c.close()
+        if any(q.get(k) for k in ("state", "district", "police_station", "fir_no", "lab_case_no", "person_id", "case_type")) or words: self.aud(u, dek, "PROFILE_SEARCH", f"{total} found")
         return self._send(200, j({"rows": rows, "total": total, "full": full}))
+    def api_profile_fields(self, m, q):
+        s, u, dek = self.need("import"); a = self.app
+        with a.lock:
+            st = a.get_store(dek); R = st.rules
+            return self._send(200, j({"case": [c["header"] for c in R.case if c["header"] not in ("Profile ID", "Data Entered By", "Entry Date", "Profile Type", "Y-indel", "DYS/Y-STR", "X-STR", "Record Status") and not c["header"].endswith("Review Date")],
+                                      "lists": {k: R.lists.get(k, []) for k in ("Profile Category", "Sample Type", "Case Type", "Kit/Method", "State", "Instrument", "Analysis Software")},
+                                      "loci": [{"name": L["name"], "core": L["name"] in R.core} for L in R.loci]}))
+    def api_profile_add(self, m, q):
+        s, u, dek = self.need("import", "POST"); a = self.app; d = self._json()
+        case = {k: str(v).strip() for k, v in (d.get("case") or {}).items() if v not in (None, "") and str(v).strip()}
+        with a.lock:
+            st = a.get_store(dek); os.environ["DNA_APP_USER"] = u["username"]; R = st.rules
+            known = {c["header"] for c in R.case}
+            bad = [k for k in case if k not in known]
+            if bad: raise ValueError("Unknown field: " + ", ".join(bad))
+            rec = eng.Record("manual entry", 1); rec.layout = "entered on screen"; rec.case.update(case)
+            if d.get("ystr"): rec.case["DYS/Y-STR"] = str(d["ystr"]).strip()
+            names = {eng.norm(n): L["name"] for L in R.loci for n in L["names"] + [L["name"]]}
+            for loc, val in (d.get("alleles") or {}).items():
+                key = names.get(eng.norm(loc)); val = (val or "").replace("/", ",").replace(" ", "")
+                if not key: raise ValueError(f"Unknown locus: {loc}")
+                if not val: continue
+                parts = [x for x in val.split(",") if x]
+                if len(parts) == 1: parts = parts * 2
+                if len(parts) != 2: raise ValueError(f"{loc}: enter two alleles, for example 12,14")
+                rec.alleles[key] = eng.parse_locus(key, "2col", parts[0], parts[1], False)
+            rec.alltext = " ".join(case.values())
+            res = eng.evaluate(st, [rec], {})
+            r = res[0]
+            if r["status"] not in ("Ready", "Incomplete"):
+                raise ValueError(f"Not added ({r['status']}): " + "; ".join(r["issues"] + r["warnings"]))
+            self._auto_backup()
+            n, _ = eng.commit_sqlite(st, res, include_review=False, include_incomplete=True, user=u["username"], source="manual entry")
+        code = r.get("codes", ("", ""))[1]
+        self.aud(u, dek, "PROFILE_ADD", f"{code} status {r['status']}")
+        return self._send(200, j({"added": n, "status": r["status"], "code": code, "warnings": r["warnings"] + (["Incomplete: " + "; ".join(r["issues"])] if r["issues"] else [])}))
     def api_profile(self, m, q):
         s, u, dek = self.need("view_deid"); a = self.app; code = q.get("code", "")
         with a.lock:

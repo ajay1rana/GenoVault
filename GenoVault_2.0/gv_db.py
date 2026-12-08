@@ -165,7 +165,10 @@ def looks_like_genemapper(path):
         return ("marker" in hdr or "locus" in hdr) and any(re.match(r"^allele\d+$", h) for h in hdr) and any(h in hdr for h in ("samplename", "sample", "sampleid"))
     except Exception: return False
 
-def read_any(path, rules, homozygote=False):
+def read_any(path, rules, homozygote=False, name=None):
+    if (name or path).lower().endswith((".xml", ".dat")):
+        import gv_codis
+        return gv_codis.read_codis(path, rules, name)
     return read_genemapper(path, rules) if looks_like_genemapper(path) else eng.read_source(path, rules, homozygote)
 
 # ------------------------------------------------------------------------------------------------ backup / verify

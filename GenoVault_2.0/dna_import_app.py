@@ -554,7 +554,7 @@ def evaluate(db, records, overrides):
         cat = v.get("Profile Category")
         if cat and cat not in R.lists["Profile Category"]: issues.append("Profile Category not in Settings list")
         mn_req = getattr(R, "cat_min", {}).get(cat)
-        if mn_req and typed_core < mn_req:
+        if mn_req and typed_core < mn_req and not getattr(rec, "y_only", False):   # v2.0: Y-STR-only CODIS records have no autosomal loci by design
             issues.append(f"Below the minimum of {mn_req} core loci for '{cat}' ({typed_core} typed)")
         pid = v.get("Profile ID")
         if pid:

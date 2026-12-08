@@ -49,3 +49,23 @@ CODIS-format exports cannot carry the non-CODIS loci (GeneMapper ID-X drops mark
 ## Starting GenoVault on Windows
 
 Double-click `start_genovault.bat` (Windows warns that the publisher is unknown because the file is not code-signed; choose Run). The first run installs the two required packages (`openpyxl`, `cryptography`) automatically and needs an internet connection. If you prefer to install them yourself, open Command Prompt in this folder and run `py -m pip install openpyxl cryptography`. Python 3.9 or newer is required.
+
+## Importing CODIS XML and .dat files (new in 2.0.1)
+
+GenoVault reads, besides Excel and GeneMapper long tables, the **CODIS import XML** (CODISImportFile schema) and the **CODIS flat .dat** files exported by GeneMapper ID-X. Use the Import page and choose the file.
+
+* The kit comes from the start of the file name (`VFP_` VeriFiler Plus, `PP6_` PowerPlex Fusion 6C, `YFP_` Yfiler Plus, and a few others) or is inferred from the markers.
+* These files carry no sample type, analyst, analysis date or case data. Fill in Sample type, Analyst and Analysis date on the Import page.
+* The source specimen category is mapped to a GenoVault category (for example Suspect -> Accused, Forensic Partial -> Crime Scene) and the original is kept in Remarks.
+* Mixtures and multi-allelic profiles (more than two alleles at a locus) are sent to Review. A locus with one allele is entered as homozygous and flagged, because it may be drop-out.
+* A Yfiler (Y-STR only) file is imported as Y-STR-only profiles. A Y-STR record is joined to an autosomal profile only when both are in the same file and the sample names match.
+* CODIS exports leave out markers that are not in the instrument's CODIS marker file, so those loci cannot be imported from them.
+* XML with a DOCTYPE or entity declaration is refused.
+
+Synthetic examples: `sample_data/VFP_synthetic_codis_demo.xml`, `.dat` and `YFP_synthetic_codis_demo.xml` (made by `tests/make_codis_samples.py`).
+
+## Case details: adding, uploading and searching (2.0.1)
+
+* **Upload:** `sample_data/GenoVault_Simple_Template.xlsx` is the simplest sheet: 13 case and sample columns (case no., FIR, station, district, state, case type, person ID, exhibit, category, sample type, kit, analyst, date), Amelogenin, the 20 core loci and an optional Y-STR column. Delete the two EXAMPLE rows. The 66-column template holds every case field.
+* **Add profile page:** type one profile with all case details and alleles; it goes through the same quality control as an upload and is refused if it is a duplicate or breaks a rule.
+* **Profiles page:** free-text search across the case fields, plus filters for category, kit, status, sample type, FIR, lab case no., police station, district, state, case type, person ID and an analysis-date range. Roles that see only de-identified data cannot filter or search on case details.
